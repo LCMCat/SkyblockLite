@@ -1,0 +1,17 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.skyblocklite.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "InGameHudMixin",
+    "ChatScreenMixin",
+    "TextRendererMixin",
+    "ClientPlayNetworkHandlerMixin",
+    "PlayerPositionLookMixin",
+    "FullBrightMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

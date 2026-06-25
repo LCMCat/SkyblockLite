@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "id": "skyblocklite",
+  "version": "${version}",
+  "name": "SkyblockLite",
+  "description": "A modern Fabric 1.21.10 client framework featuring a modular system, HUD engine and a VapeLite-styled ClickGUI.",
+  "authors": [
+    "SkyblockLite Team"
+  ],
+  "contact": {
+    "homepage": "https://skyblocklite.example",
+    "sources": "https://github.com/example/SkyblockLite"
+  },
+  "license": "MIT",
+  "icon": "assets/skyblocklite/icon.png",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.skyblocklite.SkyblockLiteClient"
+    ],
+    "main": [
+      "com.skyblocklite.SkyblockLite"
+    ]
+  },
+  "mixins": [
+    "skyblocklite.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "~1.21.10",
+    "java": ">=21",
+    "fabric-api": "*"
+  },
+  "suggests": {
+    "another-mod": "*"
+  }
+}
