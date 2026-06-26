@@ -115,7 +115,6 @@ public final class RoutePlayer {
 
     public void stop() {
         if (state == State.IDLE) {
-            ChatUtils.send("No route is active.");
             return;
         }
         String name = active != null ? active.getName() : "?";

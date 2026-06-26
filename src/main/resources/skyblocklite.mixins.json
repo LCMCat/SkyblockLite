@@ -9,7 +9,8 @@
     "TextRendererMixin",
     "ClientPlayNetworkHandlerMixin",
     "PlayerPositionLookMixin",
-    "FullBrightMixin"
+    "FullBrightMixin",
+    "MinecraftClientDisconnectMixin"
   ],
   "injectors": {
     "defaultRequire": 1

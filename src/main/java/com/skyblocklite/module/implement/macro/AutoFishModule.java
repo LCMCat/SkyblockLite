@@ -61,6 +61,9 @@ public class AutoFishModule extends Module {
         if (alwaysSneak.getValue() && mc.options != null && mc.options.sneakKey != null) {
             mc.options.sneakKey.setPressed(true);
         }
+        // Register as the active macro only if nothing else (e.g. AutoGalatea) has claimed it.
+        FailsafeManager fm = FailsafeManager.getInstance();
+        if (fm.getActiveMacro() == null) fm.setActiveMacro(this);
         registerFailsafeCallbacks();
     }
 
@@ -73,7 +76,9 @@ public class AutoFishModule extends Module {
             if (mc.options.leftKey != null) mc.options.leftKey.setPressed(false);
             if (mc.options.rightKey != null) mc.options.rightKey.setPressed(false);
         }
-        FailsafeManager.getInstance().clearCallbacks();
+        FailsafeManager fm = FailsafeManager.getInstance();
+        fm.clearActiveMacro(this);
+        fm.clearCallbacks();
     }
 
     @Override

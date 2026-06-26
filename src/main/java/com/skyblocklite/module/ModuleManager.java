@@ -3,10 +3,12 @@ package com.skyblocklite.module;
 import com.skyblocklite.SkyblockLite;
 import com.skyblocklite.module.implement.failsafe.FailsafeModule;
 import com.skyblocklite.module.implement.macro.AutoFishModule;
+import com.skyblocklite.module.implement.macro.AutoGalateaModule;
 import com.skyblocklite.module.implement.macro.AutoSellModule;
 import com.skyblocklite.module.implement.macro.HarpBotModule;
 import com.skyblocklite.module.implement.render.FullBrightModule;
 import com.skyblocklite.module.implement.render.NameProtectModule;
+import com.skyblocklite.module.implement.world.TimeChangerModule;
 import net.minecraft.client.MinecraftClient;
 
 import java.util.ArrayList;
@@ -28,8 +30,10 @@ public class ModuleManager {
         register(new NameProtectModule());
         register(new HarpBotModule());
         register(new AutoFishModule());
+        register(new AutoGalateaModule());
         register(new AutoSellModule());
         register(new FailsafeModule());
+        register(new TimeChangerModule());
         // Add more default modules here
     }
 

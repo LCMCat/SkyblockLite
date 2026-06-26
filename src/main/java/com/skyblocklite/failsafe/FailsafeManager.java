@@ -1,11 +1,15 @@
 package com.skyblocklite.failsafe;
 
 import com.skyblocklite.SkyblockLiteClient;
+import com.skyblocklite.failsafe.impl.DisconnectFailsafe;
 import com.skyblocklite.failsafe.impl.InventoryFullFailsafe;
 import com.skyblocklite.failsafe.impl.PositionRotationFailsafe;
+import com.skyblocklite.module.Module;
 import com.skyblocklite.reaction.ReactionPlayer;
 import com.skyblocklite.reaction.ReactionStore;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.network.ServerInfo;
+import net.minecraft.text.Text;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -23,6 +27,12 @@ import java.util.Optional;
  *      (reel in, disable module, etc.)
  *   6. The reaction recording is played back
  *   7. onReactionEnd callback runs, log marks reaction end, 30s post-window begins
+ *
+ * DISCONNECT and INVENTORY_FULL bypass the reaction-recording pipeline:
+ *   - DISCONNECT: no reaction playback (player is offline); duringFailsafeTrigger
+ *     drives the reconnect state machine directly.
+ *   - INVENTORY_FULL: disables active macro + enables AutoSell; resolved when
+ *     AutoSell calls notifyInventoryFullResolved().
  */
 public final class FailsafeManager {
 
@@ -50,7 +60,7 @@ public final class FailsafeManager {
     private boolean reactionStarted = false;
     private boolean reactionEnded = false;
 
-    // Callbacks set by the integrating module (e.g. AutoFish)
+    // Callbacks set by the integrating module (e.g. AutoFish / AutoGalatea)
     private Runnable onTrigger = null;
     private Runnable onReactionEnd = null;
 
@@ -60,9 +70,25 @@ public final class FailsafeManager {
     // Inventory-full specific state: waiting for AutoSell to finish.
     private boolean inventoryFullPending = false;
 
+    // ===== Connection / world-change events (fed by ClientPlayNetworkHandlerMixin) =====
+    // worldChanged is set when the player joins a world (GameJoin / PlayerRespawn).
+    // Consumers (AutoGalatea, DisconnectFailsafe) call consumeWorldChanged().
+    private volatile boolean worldChanged = false;
+    private volatile boolean skyblockEntered = false;
+    private volatile long lastDisconnectTime = 0L;
+    private volatile Text lastDisconnectReason = null;
+    // Last known server, captured at disconnect time for reconnect.
+    private volatile ServerInfo lastServer = null;
+
+    // ===== Active macro module (the module currently driving fishing/macro) =====
+    // Registered by AutoFish / AutoGalatea on enable, cleared on disable. Used by
+    // INVENTORY_FULL and DISCONNECT flows to disable / re-enable the right module.
+    private Module activeMacro = null;
+
     private FailsafeManager() {
         failsafes.add(new PositionRotationFailsafe());
         failsafes.add(new InventoryFullFailsafe());
+        failsafes.add(new DisconnectFailsafe());
     }
 
     /* ============== registration / callbacks ============== */
@@ -79,16 +105,104 @@ public final class FailsafeManager {
 
     public List<Failsafe> getFailsafes() { return failsafes; }
 
+    @SuppressWarnings("unchecked")
+    public <T extends Failsafe> Optional<T> getFailsafe(Class<T> clazz) {
+        for (Failsafe f : failsafes) {
+            if (clazz.isInstance(f)) return Optional.of((T) f);
+        }
+        return Optional.empty();
+    }
+
     public void refreshReactionList() {
         SkyblockLiteClient.getInstance().refreshFailsafeReactionList();
     }
 
-    /** Per-failsafe enable check, driven by the FailsafeModule toggles. */
+    /* ============== active macro ============== */
+
+    public void setActiveMacro(Module m) { this.activeMacro = m; }
+    public Module getActiveMacro() { return activeMacro; }
+    public void clearActiveMacro(Module m) { if (this.activeMacro == m) this.activeMacro = null; }
+
+    /* ============== connection / world events ============== */
+
+    /** Called by mixin on GameJoin / PlayerRespawn. */
+    public void onWorldJoin() {
+        worldChanged = true;
+        DisconnectFailsafe df = getFailsafe(DisconnectFailsafe.class).orElse(null);
+        if (df != null) df.onWorldJoin();
+    }
+
+    /** Called by mixin on disconnect. Captures last server and triggers DisconnectFailsafe. */
+    public void onDisconnect(Text reason) {
+        lastDisconnectTime = System.currentTimeMillis();
+        lastDisconnectReason = reason;
+        try {
+            ServerInfo cur = mc.getCurrentServerEntry();
+            if (cur != null) {
+                // Copy the immutable fields we need for reconnect.
+                lastServer = new ServerInfo(
+                        cur.name != null ? cur.name : "Hypixel",
+                        cur.address != null ? cur.address : "mc.hypixel.net",
+                        ServerInfo.ServerType.OTHER);
+            } else {
+                lastServer = new ServerInfo("Hypixel", "mc.hypixel.net", ServerInfo.ServerType.OTHER);
+            }
+        } catch (Throwable t) {
+            lastServer = new ServerInfo("Hypixel", "mc.hypixel.net", ServerInfo.ServerType.OTHER);
+        }
+        getFailsafe(DisconnectFailsafe.class).ifPresent(DisconnectFailsafe::onDisconnect);
+    }
+
+    public ServerInfo getLastServer() { return lastServer; }
+    public long getLastDisconnectTime() { return lastDisconnectTime; }
+
+    /** Consume the world-changed flag. Returns true if a world join happened since last call. */
+    public boolean consumeWorldChanged() {
+        boolean v = worldChanged;
+        worldChanged = false;
+        return v;
+    }
+
+    /** Mark that a "Welcome to Hypixel SkyBlock!" chat message was received. */
+    public void markSkyblockEntered() {
+        skyblockEntered = true;
+    }
+
+    /** Consume the skyblock-entered flag. */
+    public boolean consumeSkyblockEntered() {
+        boolean v = skyblockEntered;
+        skyblockEntered = false;
+        return v;
+    }
+
+    /**
+     * Force a disconnect because Hypixel reported a transfer/connect failure via chat
+     * (e.g. "You cannot connect to this server! Please rejoin with ..."). The client is
+     * still technically connected but stuck in a lobby/limbo, so we close the connection
+     * ourselves; that fires the real onDisconnected() hook which arms DisconnectFailsafe.
+     */
+    public void forceSoftDisconnect(String reason) {
+        if (triggered && getTriggeredType() == EmergencyType.DISCONNECT) return; // already handling one
+        FailsafeLog.getInstance().begin("SOFT_DISCONNECT");
+        FailsafeLog.getInstance().log("Triggered", "Soft disconnect (chat): " + reason);
+        try {
+            if (mc.getNetworkHandler() != null && mc.getNetworkHandler().getConnection() != null) {
+                mc.getNetworkHandler().getConnection().disconnect(
+                        Text.literal("SkyblockLite: " + reason));
+            }
+        } catch (Throwable t) {
+            FailsafeLog.getInstance().log("Triggered", "forceSoftDisconnect threw: " + t);
+        }
+    }
+
+    /* ============== per-failsafe enable check ============== */
+
     private boolean isFailsafeEnabled(EmergencyType type) {
         com.skyblocklite.SkyblockLiteClient c = com.skyblocklite.SkyblockLiteClient.getInstance();
         switch (type) {
             case POSITION_ROTATION_CHECK: return c.isPositionRotationEnabled();
             case INVENTORY_FULL:         return c.isInventoryFullEnabled();
+            case DISCONNECT:             return c.isDisconnectEnabled();
             default:                     return true;
         }
     }
@@ -100,9 +214,14 @@ public final class FailsafeManager {
         emergencyQueue.add(failsafe);
         FailsafeLog.getInstance().begin(failsafe.getType().name());
         FailsafeLog.getInstance().log("Warning", "Possible detection: " + failsafe.getType().name());
-        // INVENTORY_FULL bypasses the grace window (it's a game state, not a staff check).
+        // DISCONNECT and INVENTORY_FULL bypass the grace window (they are facts, not suspicions).
         if (failsafe.getType() == EmergencyType.INVENTORY_FULL) {
             FailsafeLog.getInstance().log("Triggered", "Bypassing grace window for INVENTORY_FULL");
+            commitTriggered();
+            return;
+        }
+        if (failsafe.getType() == EmergencyType.DISCONNECT) {
+            FailsafeLog.getInstance().log("Triggered", "Bypassing grace window for DISCONNECT");
             commitTriggered();
             return;
         }
@@ -129,7 +248,6 @@ public final class FailsafeManager {
         FailsafeLog.getInstance().tick();
 
         if (!triggered) {
-            // Run detection ticks
             if (SkyblockLiteClient.getInstance().isFailsafeEnabled()) {
                 for (Failsafe f : failsafes) {
                     if (!isFailsafeEnabled(f.getType())) continue;
@@ -137,7 +255,6 @@ public final class FailsafeManager {
                 }
             }
 
-            // Handle test trigger request
             if (testTriggerRequested) {
                 testTriggerRequested = false;
                 Failsafe test = failsafes.isEmpty() ? null : failsafes.get(0);
@@ -148,12 +265,10 @@ public final class FailsafeManager {
                     emergencyQueue.add(test);
                     detectionScheduled = true;
                     possibleDetectionTime = System.currentTimeMillis();
-                    // Bypass grace delay for test: commit immediately next phase
                     commitTriggered();
                 }
             }
 
-            // Grace window elapsed -> commit
             if (detectionScheduled && !emergencyQueue.isEmpty()) {
                 long graceMs = SkyblockLiteClient.getInstance().getFailsafeGraceDelay();
                 if (System.currentTimeMillis() - possibleDetectionTime >= graceMs) {
@@ -163,13 +278,31 @@ public final class FailsafeManager {
             return;
         }
 
-        // Triggered: run reaction phase
         Failsafe f = triggeredFailsafe;
         if (f == null) {
             resetAll();
             return;
         }
 
+        // DISCONNECT: drive the reconnect state machine directly; no reaction playback.
+        if (f.getType() == EmergencyType.DISCONNECT) {
+            try { f.duringFailsafeTrigger(); } catch (Throwable t) {
+                FailsafeLog.getInstance().log("Reaction", "duringFailsafeTrigger threw: " + t);
+            }
+            return;
+        }
+
+        // INVENTORY_FULL: wait for AutoSell to call notifyInventoryFullResolved()
+        if (f.getType() == EmergencyType.INVENTORY_FULL) {
+            if (inventoryFullPending) {
+                try { f.duringFailsafeTrigger(); } catch (Throwable ignored) {}
+                return;
+            }
+            // Inventory full flow already launched at trigger time; if not pending it resolved.
+            return;
+        }
+
+        // Normal reaction pipeline (POSITION_ROTATION_CHECK, etc.)
         if (!reactionDelayElapsed) {
             if (System.currentTimeMillis() >= reactionDelayEnd) {
                 reactionDelayElapsed = true;
@@ -179,16 +312,6 @@ public final class FailsafeManager {
                         FailsafeLog.getInstance().log("Triggered", "onTrigger threw: " + t);
                     }
                 }
-
-                // INVENTORY_FULL: no reaction recording; disable AutoFish + enable AutoSell.
-                if (f.getType() == EmergencyType.INVENTORY_FULL) {
-                    FailsafeLog.getInstance().log("Reaction", "INVENTORY_FULL: disabling AutoFish, enabling AutoSell");
-                    triggerInventoryFullFlow();
-                    reactionStarted = true;
-                    return;
-                }
-
-                // Normal: start the reaction recording playback
                 String reactionName = SkyblockLiteClient.getInstance().getSelectedReaction();
                 if (reactionName != null && !reactionName.isEmpty() && ReactionStore.getRecordingFile(reactionName).toFile().exists()) {
                     FailsafeLog.getInstance().log("Reaction", "Starting reaction playback: " + reactionName);
@@ -206,15 +329,7 @@ public final class FailsafeManager {
             return;
         }
 
-        // For INVENTORY_FULL: wait for AutoSell to call notifyInventoryFullResolved()
-        if (inventoryFullPending) {
-            try { f.duringFailsafeTrigger(); } catch (Throwable ignored) {}
-            return;
-        }
-
         if (reactionStarted && !reactionEnded) {
-            // Reaction player drives itself via onTick; nothing extra here
-            // The failsafe's duringFailsafeTrigger can run alongside if needed
             try { f.duringFailsafeTrigger(); } catch (Throwable t) {
                 FailsafeLog.getInstance().log("Reaction", "duringFailsafeTrigger threw: " + t);
             }
@@ -236,6 +351,29 @@ public final class FailsafeManager {
         reactionDelayElapsed = false;
         reactionStarted = false;
         reactionEnded = false;
+
+        if (chosen.getType() == EmergencyType.DISCONNECT) {
+            reactionDelayElapsed = true;
+            reactionStarted = true;
+            FailsafeLog.getInstance().log("Triggered", "Failsafe committed: DISCONNECT (reaction skipped)");
+            if (activeMacro != null) {
+                String macroName = activeMacro.getName();
+                boolean wasEnabled = activeMacro.isEnabled();
+                if (wasEnabled) {
+                    activeMacro.setEnabled(false);
+                }
+                FailsafeLog.getInstance().log("Triggered", "Disabled active macro: " + macroName
+                        + " (wasEnabled=" + wasEnabled + ")");
+            }
+            return;
+        }
+        if (chosen.getType() == EmergencyType.INVENTORY_FULL) {
+            reactionDelayElapsed = true;
+            FailsafeLog.getInstance().log("Triggered", "Failsafe committed: INVENTORY_FULL");
+            triggerInventoryFullFlow();
+            return;
+        }
+
         long delayMs = SkyblockLiteClient.getInstance().getReactionDelayMs();
         reactionDelayEnd = triggerTime + delayMs;
         FailsafeLog.getInstance().log("Triggered", "Failsafe committed: " + chosen.getType().name()
@@ -255,19 +393,33 @@ public final class FailsafeManager {
         }
         FailsafeLog.getInstance().markReactionEnd();
         boolean shouldDisconnect = SkyblockLiteClient.getInstance().shouldDisconnectAfterFailsafe();
-        resetAll();
-        if (shouldDisconnect) {
+        // For POSITION_ROTATION_CHECK: AutoGalatea may take over recovery via onReactionEnd.
+        // It will call resetAll() itself once back at the anchor. If no AutoGalatea takeover,
+        // we reset here (only when not disconnecting).
+        if (!shouldDisconnect) {
+            // If onReactionEnd did not already reset (no AutoGalatea), reset now.
+            // AutoGalatea sets a flag via setHoldingTrigger to prevent premature reset.
+            if (!holdingTrigger) {
+                resetAll();
+            }
+        } else {
+            resetAll();
             FailsafeLog.getInstance().log("Recovery", "Disconnecting from server (Disconnect After enabled)");
             disconnect();
         }
     }
 
+    /** Set by AutoGalatea when it takes over recovery after onReactionEnd; prevents
+     *  FailsafeManager from auto-resetting so the S08 trigger stays active during回程. */
+    private boolean holdingTrigger = false;
+    public void setHoldingTrigger(boolean v) { this.holdingTrigger = v; }
+    public boolean isHoldingTrigger() { return holdingTrigger; }
+
     private void disconnect() {
         try {
-            net.minecraft.client.MinecraftClient mc = net.minecraft.client.MinecraftClient.getInstance();
             if (mc.getNetworkHandler() != null && mc.getNetworkHandler().getConnection() != null) {
                 mc.getNetworkHandler().getConnection().disconnect(
-                        net.minecraft.text.Text.literal("Failsafe: Disconnect After enabled"));
+                        Text.literal("Failsafe: Disconnect After enabled"));
             }
         } catch (Throwable t) {
             FailsafeLog.getInstance().log("Recovery", "Disconnect threw: " + t);
@@ -279,14 +431,19 @@ public final class FailsafeManager {
     private void triggerInventoryFullFlow() {
         inventoryFullPending = true;
         com.skyblocklite.SkyblockLiteClient client = com.skyblocklite.SkyblockLiteClient.getInstance();
-        // Disable AutoFish
-        client.getModuleManager().getModule("AutoFish").ifPresent(m -> {
-            if (m.isEnabled()) m.setEnabled(false);
-        });
+        if (activeMacro != null) {
+            String macroName = activeMacro.getName();
+            boolean wasEnabled = activeMacro.isEnabled();
+            if (wasEnabled) {
+                activeMacro.setEnabled(false);
+            }
+            FailsafeLog.getInstance().log("Triggered", "Disabled active macro for INVENTORY_FULL: " + macroName
+                    + " (wasEnabled=" + wasEnabled + ")");
+        }
         // Enable AutoSell with re-enable flag
         client.getModuleManager().getModule("AutoSell").ifPresent(m -> {
             if (m instanceof com.skyblocklite.module.implement.macro.AutoSellModule asm) {
-                asm.setReenableAutoFishAfter(true);
+                asm.setReenableMacroAfter(true);
                 m.setEnabled(true);
             }
         });
@@ -298,6 +455,24 @@ public final class FailsafeManager {
         FailsafeLog.getInstance().log("Recovery", "AutoSell finished; resolving INVENTORY_FULL failsafe");
         inventoryFullPending = false;
         onReactionPlaybackDone();
+    }
+
+    /** Called by DisconnectFailsafe when reconnect+restart sequence completes. */
+    public void notifyDisconnectResolved() {
+        FailsafeLog.getInstance().log("Recovery", "Disconnect failsafe resolved");
+        if (triggeredFailsafe != null) {
+            try { triggeredFailsafe.endOfFailsafeTrigger(); } catch (Throwable ignored) {}
+        }
+        FailsafeLog.getInstance().markReactionEnd();
+        resetAll();
+    }
+
+    /** Called by DisconnectFailsafe to give up (max attempts exceeded): force a real disconnect
+     *  so the player isn't stuck in a broken state. */
+    public void notifyDisconnectGiveUp(String reason) {
+        FailsafeLog.getInstance().log("Recovery", "Disconnect failsafe giving up: " + reason);
+        FailsafeLog.getInstance().flush();
+        resetAll();
     }
 
     private Failsafe highestPriority() {
@@ -317,6 +492,7 @@ public final class FailsafeManager {
         reactionStarted = false;
         reactionEnded = false;
         inventoryFullPending = false;
+        holdingTrigger = false;
         for (Failsafe f : failsafes) {
             try { f.resetStates(); } catch (Throwable ignored) {}
         }

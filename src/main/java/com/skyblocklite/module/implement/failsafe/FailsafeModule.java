@@ -42,13 +42,23 @@ public class FailsafeModule extends Module {
             "Position/Rotation Check", "Enable detection of forced position/rotation changes", true);
     private final BooleanSetting enableInventoryFull = new BooleanSetting(
             "Inventory Full", "Enable detection of a nearly-full inventory", true);
+    private final BooleanSetting enableDisconnect = new BooleanSetting(
+            "Disconnect", "Enable auto-reconnect after disconnect", true);
+    private final IntegerSetting reconnectDelayMs = new IntegerSetting(
+            "Reconnect Delay (ms)", "Delay before attempting reconnect", 5000, 500, 60000);
+    private final IntegerSetting reconnectTimeoutMs = new IntegerSetting(
+            "Reconnect Timeout (ms)", "Give up on a reconnect attempt after this long", 10000, 1000, 60000);
+    private final IntegerSetting maxReconnectAttempts = new IntegerSetting(
+            "Max Reconnect Attempts", "Controlled-crash after this many failed reconnects", 5, 1, 50);
 
     private final SettingGroup general = register("General",
             reactionDelayMs, graceDelayMs, detectionWindow, rotationSensitivity, positionThreshold, inventoryFullThreshold);
     private final SettingGroup reaction = register("Reaction",
             selectedReaction, disconnectAfter, testTrigger);
     private final SettingGroup toggles = register("Failsafes",
-            enablePositionRotation, enableInventoryFull);
+            enablePositionRotation, enableInventoryFull, enableDisconnect);
+    private final SettingGroup disconnect = register("Disconnect",
+            reconnectDelayMs, reconnectTimeoutMs, maxReconnectAttempts);
 
     public FailsafeModule() {
         super("Failsafe", "Detects staff checks and plays a recorded reaction.", Category.FAILSAFE);
@@ -93,4 +103,8 @@ public class FailsafeModule extends Module {
     public int getInventoryFullThreshold() { return inventoryFullThreshold.getValue(); }
     public boolean isPositionRotationEnabled() { return enablePositionRotation.getValue(); }
     public boolean isInventoryFullEnabled() { return enableInventoryFull.getValue(); }
+    public boolean isDisconnectEnabled() { return enableDisconnect.getValue(); }
+    public int getReconnectDelayMs() { return reconnectDelayMs.getValue(); }
+    public int getReconnectTimeoutMs() { return reconnectTimeoutMs.getValue(); }
+    public int getMaxReconnectAttempts() { return maxReconnectAttempts.getValue(); }
 }

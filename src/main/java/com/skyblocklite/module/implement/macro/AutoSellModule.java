@@ -34,8 +34,14 @@ public class AutoSellModule extends Module {
     private boolean containerLoaded = false;
     private String containerTitle = "";
 
-    /** Set by InventoryFullFailsafe to indicate AutoFish should be re-enabled after sell. */
-    private boolean reenableAutoFishAfter = false;
+    /** Set by InventoryFullFailsafe to indicate the active macro should be re-enabled after sell. */
+    private boolean reenableMacroAfter = false;
+
+    /** @deprecated kept for source compatibility; aliases to {@link #setReenableMacroAfter(boolean)}. */
+    @Deprecated
+    public void setReenableAutoFishAfter(boolean value) { this.reenableMacroAfter = value; }
+
+    public void setReenableMacroAfter(boolean value) { this.reenableMacroAfter = value; }
 
     public AutoSellModule() {
         super("AutoSell", "Automatically sell inventory at Bazaar.", Category.MACRO);
@@ -53,7 +59,7 @@ public class AutoSellModule extends Module {
         currentStage = Stage.NONE;
         containerLoaded = false;
         containerTitle = "";
-        reenableAutoFishAfter = false;
+        reenableMacroAfter = false;
     }
 
     @Override
@@ -126,12 +132,20 @@ public class AutoSellModule extends Module {
     }
 
     private void finish() {
-        boolean reenable = reenableAutoFishAfter;
+        boolean reenable = reenableMacroAfter;
         setEnabled(false);
         if (reenable) {
-            SkyblockLiteClient.getInstance().getModuleManager()
-                    .getModule("AutoFish").ifPresent(m -> m.setEnabled(true));
-            ChatUtils.sendSuccess("AutoFish re-enabled after AutoSell.");
+            com.skyblocklite.module.Module am = com.skyblocklite.failsafe.FailsafeManager.getInstance().getActiveMacro();
+            if (am != null) {
+                am.setEnabled(true);
+                ChatUtils.sendSuccess(am.getName() + " re-enabled after AutoSell.");
+            } else {
+                SkyblockLiteClient.getInstance().getModuleManager()
+                        .getModule("AutoFish").ifPresent(m -> {
+                            m.setEnabled(true);
+                            ChatUtils.sendSuccess("AutoFish re-enabled after AutoSell.");
+                        });
+            }
             com.skyblocklite.failsafe.FailsafeManager.getInstance().notifyInventoryFullResolved();
         }
     }
@@ -210,10 +224,6 @@ public class AutoSellModule extends Module {
     private void nextStage(Stage next) {
         currentStage = next;
         stageStartTime = System.currentTimeMillis();
-    }
-
-    public void setReenableAutoFishAfter(boolean value) {
-        this.reenableAutoFishAfter = value;
     }
 
     private enum Stage {
