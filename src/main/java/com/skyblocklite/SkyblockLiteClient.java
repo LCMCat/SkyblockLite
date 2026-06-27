@@ -8,10 +8,15 @@ import com.skyblocklite.hud.HudManager;
 import com.skyblocklite.module.Module;
 import com.skyblocklite.module.ModuleManager;
 import com.skyblocklite.module.implement.failsafe.FailsafeModule;
+import com.skyblocklite.module.implement.macro.BeachBallBotModule;
 import com.skyblocklite.reaction.ReactionPlayer;
 import com.skyblocklite.reaction.ReactionRecorder;
+import com.skyblocklite.remote.RemoteConfig;
+import com.skyblocklite.remote.RemoteControlManager;
+import com.skyblocklite.remote.RemoteEventBus;
 import com.skyblocklite.route.RoutePlayer;
 import com.skyblocklite.route.RouteRenderer;
+import com.google.gson.JsonObject;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
@@ -36,6 +41,7 @@ public class SkyblockLiteClient implements ClientModInitializer {
     private ClickGUIScreen clickGui;
     private CommandManager commandManager;
     private KeyBinding openGuiKey;
+    private boolean firstTick = true;
 
     private final Set<Integer> pressedKeys = new HashSet<>();
 
@@ -54,6 +60,7 @@ public class SkyblockLiteClient implements ClientModInitializer {
 
         new ConfigManager().init();
 
+        // RouteRenderer.register() can be called early
         RouteRenderer.register();
 
         this.openGuiKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
@@ -98,9 +105,44 @@ public class SkyblockLiteClient implements ClientModInitializer {
                     || lower.contains("you were kicked while")) {
                 FailsafeManager.getInstance().forceSoftDisconnect(text);
             }
+            // Check for "evacuate" keyword (server restart warning)
+            // Temporarily disable S08 failsafe for 2 minutes to avoid triggering on server transfers
+            if (lower.contains("evacuate")) {
+                FailsafeManager.getInstance().onEvacuateDetected();
+            }
+
+            if (overlay) {
+                String cleaned = text.replaceAll("(?i)\u00a7[0-9a-fk-or]", "");
+                getInstance().getModuleManager()
+                        .getModule("BeachBallBot")
+                        .filter(m -> m instanceof BeachBallBotModule)
+                        .map(m -> (BeachBallBotModule) m)
+                        .ifPresent(bot -> bot.onActionBar(cleaned));
+            }
+
+            // Forward game chat to remote clients when enabled (exclude actionbar).
+            RemoteConfig rc = ConfigManager.getInstance().getRemoteConfig();
+            if (rc != null && rc.pushGameChat && !overlay && RemoteControlManager.isRunning()
+                    && RemoteControlManager.getInstance().hasClients()) {
+                String cleaned = text.replaceAll("(?i)\u00a7[0-9a-fk-or]", "");
+                if (!cleaned.isEmpty()) {
+                    JsonObject data = new JsonObject();
+                    data.addProperty("text", cleaned);
+                    data.addProperty("overlay", overlay);
+                    RemoteEventBus.getInstance().publish("chat", data);
+                }
+            }
         });
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            // Load config on first tick after MinecraftClient is fully initialized
+            if (firstTick) {
+                firstTick = false;
+                ConfigManager.getInstance().delayedLoad();
+                // Start the remote control WebSocket server (if enabled in config).
+                RemoteControlManager.init(ConfigManager.getInstance().getRemoteConfig());
+            }
+
             while (openGuiKey.wasPressed()) {
                 client.setScreen(clickGui);
             }
@@ -139,6 +181,11 @@ public class SkyblockLiteClient implements ClientModInitializer {
 
             // Route playback tick (independent system)
             RoutePlayer.getInstance().onTick();
+
+            // Drain remote control request queue (runs handlers on the client thread).
+            if (RemoteControlManager.isRunning()) {
+                RemoteControlManager.getInstance().tick();
+            }
         });
 
         SkyblockLite.LOGGER.info("[SkyblockLite] Ready.");

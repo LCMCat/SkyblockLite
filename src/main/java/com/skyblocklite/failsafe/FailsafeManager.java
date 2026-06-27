@@ -1,12 +1,17 @@
 package com.skyblocklite.failsafe;
 
 import com.skyblocklite.SkyblockLiteClient;
+import com.skyblocklite.config.ConfigManager;
 import com.skyblocklite.failsafe.impl.DisconnectFailsafe;
 import com.skyblocklite.failsafe.impl.InventoryFullFailsafe;
 import com.skyblocklite.failsafe.impl.PositionRotationFailsafe;
 import com.skyblocklite.module.Module;
 import com.skyblocklite.reaction.ReactionPlayer;
 import com.skyblocklite.reaction.ReactionStore;
+import com.skyblocklite.remote.RemoteConfig;
+import com.skyblocklite.remote.RemoteEventBus;
+import com.skyblocklite.remote.ScreenshotUtil;
+import com.google.gson.JsonObject;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ServerInfo;
 import net.minecraft.text.Text;
@@ -69,6 +74,13 @@ public final class FailsafeManager {
 
     // Inventory-full specific state: waiting for AutoSell to finish.
     private boolean inventoryFullPending = false;
+
+    // ===== Evacuate (server restart) handling =====
+    // When an "evacuate" message is detected, temporarily disable S08 failsafe for 2 minutes
+    // to avoid triggering failsafe on server restart transfers.
+    private boolean s08TemporarilyDisabled = false;
+    private long evacuateDetectedTime = 0L;
+    private static final long EVACUATE_DISABLE_DURATION_MS = 120_000L; // 2 minutes
 
     // ===== Connection / world-change events (fed by ClientPlayNetworkHandlerMixin) =====
     // worldChanged is set when the player joins a world (GameJoin / PlayerRespawn).
@@ -207,6 +219,31 @@ public final class FailsafeManager {
         }
     }
 
+    /* ============== evacuate handling (server restart) ============== */
+
+    /** Called by ChatMessageMixin when "evacuate" message is detected in chat. */
+    public void onEvacuateDetected() {
+        FailsafeLog.getInstance().log("Warning",
+                "Evacuate message detected; disabling S08 failsafe for 2 minutes");
+        s08TemporarilyDisabled = true;
+        evacuateDetectedTime = System.currentTimeMillis();
+    }
+
+    /** Check if S08 failsafe is temporarily disabled (evacuate period). */
+    public boolean isS08TemporarilyDisabled() {
+        if (!s08TemporarilyDisabled) return false;
+
+        // Check if the disable period has elapsed
+        if (System.currentTimeMillis() - evacuateDetectedTime >= EVACUATE_DISABLE_DURATION_MS) {
+            s08TemporarilyDisabled = false;
+            FailsafeLog.getInstance().log("Recovery",
+                    "S08 failsafe re-enabled after evacuate period");
+            return false;
+        }
+
+        return true;
+    }
+
     /* ============== detection entry point ============== */
 
     public void possibleDetection(Failsafe failsafe) {
@@ -236,6 +273,12 @@ public final class FailsafeManager {
     public void onPositionLookPacket(double x, double y, double z, float yaw, float pitch) {
         if (triggered) return;
         if (!SkyblockLiteClient.getInstance().isFailsafeEnabled()) return;
+
+        // Check if S08 failsafe is temporarily disabled (evacuate period)
+        if (isS08TemporarilyDisabled()) {
+            return;
+        }
+
         for (Failsafe f : failsafes) {
             if (!isFailsafeEnabled(f.getType())) continue;
             f.onPositionLookPacket(x, y, z, yaw, pitch);
@@ -365,11 +408,13 @@ public final class FailsafeManager {
                 FailsafeLog.getInstance().log("Triggered", "Disabled active macro: " + macroName
                         + " (wasEnabled=" + wasEnabled + ")");
             }
+            publishFailsafeEvent("triggered", chosen.getType());
             return;
         }
         if (chosen.getType() == EmergencyType.INVENTORY_FULL) {
             reactionDelayElapsed = true;
             FailsafeLog.getInstance().log("Triggered", "Failsafe committed: INVENTORY_FULL");
+            publishFailsafeEvent("triggered", chosen.getType());
             triggerInventoryFullFlow();
             return;
         }
@@ -378,6 +423,7 @@ public final class FailsafeManager {
         reactionDelayEnd = triggerTime + delayMs;
         FailsafeLog.getInstance().log("Triggered", "Failsafe committed: " + chosen.getType().name()
                 + " | reaction delay=" + delayMs + "ms");
+        publishFailsafeEvent("triggered", chosen.getType());
     }
 
     private void onReactionPlaybackDone() {
@@ -402,9 +448,12 @@ public final class FailsafeManager {
             if (!holdingTrigger) {
                 resetAll();
             }
+            publishFailsafeEvent("reaction_end", triggeredFailsafe == null ? EmergencyType.NONE : triggeredFailsafe.getType());
         } else {
+            EmergencyType t = triggeredFailsafe == null ? EmergencyType.NONE : triggeredFailsafe.getType();
             resetAll();
             FailsafeLog.getInstance().log("Recovery", "Disconnecting from server (Disconnect After enabled)");
+            publishFailsafeEvent("disconnect_after", t);
             disconnect();
         }
     }
@@ -464,6 +513,7 @@ public final class FailsafeManager {
             try { triggeredFailsafe.endOfFailsafeTrigger(); } catch (Throwable ignored) {}
         }
         FailsafeLog.getInstance().markReactionEnd();
+        publishFailsafeEvent("disconnect_resolved", EmergencyType.DISCONNECT);
         resetAll();
     }
 
@@ -472,6 +522,11 @@ public final class FailsafeManager {
     public void notifyDisconnectGiveUp(String reason) {
         FailsafeLog.getInstance().log("Recovery", "Disconnect failsafe giving up: " + reason);
         FailsafeLog.getInstance().flush();
+        JsonObject data = new JsonObject();
+        data.addProperty("type", EmergencyType.DISCONNECT.name());
+        data.addProperty("stage", "gave_up");
+        data.addProperty("reason", reason);
+        RemoteEventBus.getInstance().publish("failsafe", data);
         resetAll();
     }
 
@@ -508,5 +563,53 @@ public final class FailsafeManager {
 
     public void requestTestTrigger() {
         testTriggerRequested = true;
+    }
+
+    /* ============== remote event publishing ============== */
+
+    /** Publish a failsafe event to remote clients, attaching a screenshot when
+     *  enabled and the stage warrants it (triggered / disconnect_after). */
+    private void publishFailsafeEvent(String stage, EmergencyType type) {
+        if (!RemoteEventBusReady()) return;
+        JsonObject data = new JsonObject();
+        data.addProperty("type", type == null ? "NONE" : type.name());
+        data.addProperty("stage", stage);
+        // active macro context
+        Module am = activeMacro;
+        data.addProperty("activeMacro", am == null ? "none" : am.getName());
+
+        boolean wantScreenshot = "triggered".equals(stage) || "disconnect_after".equals(stage);
+        RemoteConfig rc = ConfigManager.getInstance() == null ? null : ConfigManager.getInstance().getRemoteConfig();
+        if (wantScreenshot && rc != null && rc.autoScreenshotOnFailsafe) {
+            // Capture on the client thread (we are in onTick -> main thread), encode async,
+            // then publish once the base64 is ready.
+            ScreenshotUtil.captureAsync(b64 -> {
+                if (b64 != null) data.addProperty("screenshot", b64);
+                RemoteEventBus.getInstance().publish("failsafe", data);
+            });
+        } else {
+            RemoteEventBus.getInstance().publish("failsafe", data);
+        }
+    }
+
+    /** Public hook for DisconnectFailsafe to push reconnect progress events. */
+    public void publishDisconnectProgress(String stage, int attempt, int max, String detail) {
+        if (!RemoteEventBusReady()) return;
+        JsonObject data = new JsonObject();
+        data.addProperty("type", EmergencyType.DISCONNECT.name());
+        data.addProperty("stage", stage);
+        data.addProperty("attempt", attempt);
+        data.addProperty("maxAttempts", max);
+        if (detail != null) data.addProperty("detail", detail);
+        RemoteEventBus.getInstance().publish("failsafe", data);
+    }
+
+    private boolean RemoteEventBusReady() {
+        try {
+            return RemoteEventBus.getInstance() != null
+                    && com.skyblocklite.remote.RemoteControlManager.isRunning();
+        } catch (Throwable t) {
+            return false;
+        }
     }
 }

@@ -2,9 +2,11 @@ package com.skyblocklite.module;
 
 import com.skyblocklite.SkyblockLite;
 import com.skyblocklite.module.implement.failsafe.FailsafeModule;
+import com.skyblocklite.module.implement.macro.AutoExperimentModule;
 import com.skyblocklite.module.implement.macro.AutoFishModule;
 import com.skyblocklite.module.implement.macro.AutoGalateaModule;
 import com.skyblocklite.module.implement.macro.AutoSellModule;
+import com.skyblocklite.module.implement.macro.BeachBallBotModule;
 import com.skyblocklite.module.implement.macro.HarpBotModule;
 import com.skyblocklite.module.implement.render.FullBrightModule;
 import com.skyblocklite.module.implement.render.NameProtectModule;
@@ -32,6 +34,8 @@ public class ModuleManager {
         register(new AutoFishModule());
         register(new AutoGalateaModule());
         register(new AutoSellModule());
+        register(new AutoExperimentModule());
+        register(new BeachBallBotModule());
         register(new FailsafeModule());
         register(new TimeChangerModule());
         // Add more default modules here

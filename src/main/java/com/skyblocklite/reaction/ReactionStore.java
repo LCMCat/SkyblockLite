@@ -1,11 +1,10 @@
 package com.skyblocklite.reaction;
 
-import net.minecraft.client.MinecraftClient;
+import net.fabricmc.loader.api.FabricLoader;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -20,13 +19,7 @@ public final class ReactionStore {
     private ReactionStore() {}
 
     public static Path getRecordingsDir() {
-        Path base;
-        try {
-            base = Paths.get(MinecraftClient.getInstance().runDirectory.getAbsolutePath());
-        } catch (Throwable t) {
-            base = Paths.get(".");
-        }
-        return base.resolve("skyblocklite").resolve("recordings");
+        return FabricLoader.getInstance().getGameDir().resolve("skyblocklite").resolve("recordings");
     }
 
     public static Path getRecordingFile(String name) {

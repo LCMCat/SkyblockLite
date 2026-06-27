@@ -106,7 +106,10 @@ public class DisconnectFailsafe extends Failsafe {
             case DELAY_RECONNECT -> {
                 long delay = SkyblockLiteClient.getInstance().getReconnectDelayMs();
                 if (elapsed() >= delay) {
+                    int max = SkyblockLiteClient.getInstance().getMaxReconnectAttempts();
                     ChatUtils.send("\u00a7e[Disconnect] Starting reconnect attempt #" + (attemptCount + 1));
+                    FailsafeManager.getInstance().publishDisconnectProgress(
+                            "reconnect_attempt", attemptCount + 1, max, "Starting reconnect");
                     stage = Stage.ATTEMPT_RECONNECT;
                     stageStart = System.currentTimeMillis();
                 }
@@ -115,7 +118,7 @@ public class DisconnectFailsafe extends Failsafe {
             case ATTEMPT_RECONNECT -> {
                 ServerInfo server = FailsafeManager.getInstance().getLastServer();
                 if (server == null) {
-                    server = new ServerInfo("Hypixel", "mc.hypixel.net", ServerInfo.ServerType.OTHER);
+                    server = new ServerInfo("Hypixel", "MC.HYPIXEL.COM.CN", ServerInfo.ServerType.OTHER);
                 }
                 try {
                     // Parent screen must be TitleScreen (not an in-game screen) so that
@@ -125,12 +128,12 @@ public class DisconnectFailsafe extends Failsafe {
                     TitleScreen parent = new TitleScreen();
                     CookieStorage cookies = new CookieStorage(new HashMap<>(), new HashMap<>(), false);
                     ConnectScreen.connect(
-                            parent,
+                            null,
                             mc,
                             ServerAddress.parse(server.address),
                             server,
                             false,
-                            cookies);
+                            null);
                     stage = Stage.RECONNECTING;
                     stageStart = System.currentTimeMillis();
                 } catch (Throwable t) {
@@ -149,6 +152,8 @@ public class DisconnectFailsafe extends Failsafe {
                 if (FailsafeManager.getInstance().consumeWorldChanged()) {
                     FailsafeLog.getInstance().log("Recovery", "Reconnected to server");
                     ChatUtils.sendSuccess("Reconnected.");
+                    FailsafeManager.getInstance().publishDisconnectProgress(
+                            "reconnected", attemptCount + 1, SkyblockLiteClient.getInstance().getMaxReconnectAttempts(), "World joined");
                     stage = Stage.RESTART_GUARD;
                     stageStart = System.currentTimeMillis();
                     return;
@@ -157,15 +162,20 @@ public class DisconnectFailsafe extends Failsafe {
                 if (mc.player != null && mc.world != null) {
                     FailsafeLog.getInstance().log("Recovery", "Reconnected (player/world present)");
                     ChatUtils.sendSuccess("Reconnected.");
+                    FailsafeManager.getInstance().publishDisconnectProgress(
+                            "reconnected", attemptCount + 1, SkyblockLiteClient.getInstance().getMaxReconnectAttempts(), "Player present");
                     stage = Stage.RESTART_GUARD;
                     stageStart = System.currentTimeMillis();
                     return;
                 }
                 long timeout = SkyblockLiteClient.getInstance().getReconnectTimeoutMs();
                 if (elapsed() >= timeout) {
+                    int max = SkyblockLiteClient.getInstance().getMaxReconnectAttempts();
                     ChatUtils.sendError("Reconnect timeout, retrying...");
+                    FailsafeManager.getInstance().publishDisconnectProgress(
+                            "reconnect_timeout", attemptCount + 1, max, "Attempt timed out");
                     attemptCount++;
-                    if (attemptCount >= SkyblockLiteClient.getInstance().getMaxReconnectAttempts()) {
+                    if (attemptCount >= max) {
                         giveUp("Max reconnect attempts reached (" + attemptCount + ")");
                         return;
                     }
@@ -183,14 +193,6 @@ public class DisconnectFailsafe extends Failsafe {
                                     if (!m.isEnabled()) {
                                         m.setEnabled(true);
                                         ChatUtils.sendSuccess("AutoGalatea re-enabled after reconnect.");
-                                    }
-                                });
-                    } else if (wasAutoFishEnabled) {
-                        SkyblockLiteClient.getInstance().getModuleManager()
-                                .getModule("AutoFish").ifPresent(m -> {
-                                    if (!m.isEnabled()) {
-                                        m.setEnabled(true);
-                                        ChatUtils.sendSuccess("AutoFish re-enabled after reconnect.");
                                     }
                                 });
                     }

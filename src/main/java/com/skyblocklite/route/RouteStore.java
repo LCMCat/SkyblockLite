@@ -3,14 +3,13 @@ package com.skyblocklite.route;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.skyblocklite.SkyblockLite;
-import net.minecraft.client.MinecraftClient;
+import net.fabricmc.loader.api.FabricLoader;
 
 import java.io.IOException;
 import java.io.Reader;
 import java.io.Writer;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -27,13 +26,7 @@ public final class RouteStore {
     private RouteStore() {}
 
     public static Path getRoutesDir() {
-        Path base;
-        try {
-            base = Paths.get(MinecraftClient.getInstance().runDirectory.getAbsolutePath());
-        } catch (Throwable t) {
-            base = Paths.get(".");
-        }
-        return base.resolve("skyblocklite").resolve("routes");
+        return FabricLoader.getInstance().getGameDir().resolve("skyblocklite").resolve("routes");
     }
 
     public static Path getRouteFile(String name) {

@@ -10,9 +10,12 @@ import com.skyblocklite.module.settings.IntegerSetting;
 import com.skyblocklite.module.settings.SettingGroup;
 import com.skyblocklite.module.settings.StringListSetting;
 import com.skyblocklite.module.settings.StringSetting;
+import com.skyblocklite.remote.RemoteControlManager;
+import com.skyblocklite.remote.RemoteEventBus;
 import com.skyblocklite.route.RoutePlayer;
 import com.skyblocklite.route.RouteStore;
 import com.skyblocklite.util.ChatUtils;
+import com.google.gson.JsonObject;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.projectile.FishingBobberEntity;
@@ -177,8 +180,20 @@ public class AutoGalateaModule extends Module {
         if (dist > driftThreshold.getValue()) {
             ChatUtils.send("§e[AutoGalatea] Drift detected (" + String.format("%.2f", dist)
                     + " blocks); starting recovery.");
+            publishRecovery("drift_detected", "distance=" + String.format("%.2f", dist));
             startRecovery(false);
         }
+    }
+
+    /* ============== remote event hook ============== */
+
+    private void publishRecovery(String stage, String detail) {
+        if (!RemoteControlManager.isRunning()) return;
+        JsonObject data = new JsonObject();
+        data.addProperty("module", "AutoGalatea");
+        data.addProperty("stage", stage);
+        if (detail != null) data.addProperty("detail", detail);
+        RemoteEventBus.getInstance().publish("autogalatea", data);
     }
 
     /* ============== S08 hooks ============== */
@@ -189,6 +204,7 @@ public class AutoGalateaModule extends Module {
         disableAutoFishWithFailsafe();
         FailsafeManager.getInstance().setHoldingTrigger(true);
         recoveryFromS08 = true;
+        publishRecovery("s08_triggered", null);
     }
 
     private void onS08ReactionEnd() {
@@ -253,6 +269,7 @@ public class AutoGalateaModule extends Module {
                     FailsafeManager.getInstance().consumeSkyblockEntered();
                     sendCommand(skyblockCommand.getValue());
                     ChatUtils.send("\u00a7e[AutoGalatea] Sent /" + skyblockCommand.getValue());
+                    publishRecovery("entering_skyblock", "retry=" + skyblockRetries);
                     stageStart = System.currentTimeMillis();
                 }
                 // Poll scoreboard directly: Hypixel cross-server transfers don't always
@@ -281,6 +298,7 @@ public class AutoGalateaModule extends Module {
                     FailsafeManager.getInstance().consumeSkyblockEntered();
                     sendCommand(warpCommand.getValue());
                     ChatUtils.send("\u00a7e[AutoGalatea] Sent /" + warpCommand.getValue());
+                    publishRecovery("warping", "retry=" + warpRetries);
                     stageStart = System.currentTimeMillis();
                 }
                 if (isAtGalateaWarpPoint()) {
@@ -306,6 +324,7 @@ public class AutoGalateaModule extends Module {
                     String name = returnRoute.getValue();
                     if (name == null || name.isEmpty()) {
                         ChatUtils.sendError("No return route selected; skipping route, checking anchor.");
+                        publishRecovery("route_skipped", "no route selected");
                         stage = Stage.ROUTE_CHECK;
                         stageStart = System.currentTimeMillis();
                         break;
@@ -318,10 +337,12 @@ public class AutoGalateaModule extends Module {
                             return;
                         }
                         ChatUtils.sendError("Route playback failed, retrying (" + routeRetries + ").");
+                        publishRecovery("route_failed", "retry=" + routeRetries);
                         stageStart = System.currentTimeMillis();
                         break;
                     }
                     routeStarted = true;
+                    publishRecovery("walking_route", "route=" + name + " retry=" + routeRetries);
                     stageStart = System.currentTimeMillis();
                 }
                 if (RoutePlayer.getInstance().getState() != RoutePlayer.State.RUNNING) {
@@ -376,12 +397,14 @@ public class AutoGalateaModule extends Module {
                 recoveryFromS08 = false;
                 stage = Stage.IDLE;
                 ChatUtils.sendSuccess("AutoGalatea recovery complete; AutoFish resumed.");
+                publishRecovery("arrived", null);
             }
         }
     }
 
     private void giveUp(String reason) {
         ChatUtils.sendError("[AutoGalatea] Giving up: " + reason + " Forcing disconnect.");
+        publishRecovery("recovery_gave_up", reason);
         FailsafeManager fm = FailsafeManager.getInstance();
         fm.setHoldingTrigger(false);
         RoutePlayer.getInstance().stop();

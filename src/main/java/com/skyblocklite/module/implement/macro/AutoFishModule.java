@@ -24,6 +24,10 @@ public class AutoFishModule extends Module {
         WS, AD
     }
 
+    public enum HookDetectMode {
+        SPLASH, ENTITY_NEAR
+    }
+
     private final BooleanSetting enableMove = new BooleanSetting("Move", "Allow move when finish fishing", true);
     private final BooleanSetting enableSneak = new BooleanSetting("SneakMove", "Allow sneak when move", true);
     private final BooleanSetting alwaysSneak = new BooleanSetting("Always Sneak", "Sneak continuously while fishing", false);
@@ -32,8 +36,10 @@ public class AutoFishModule extends Module {
     private final DoubleSetting throwDelay = new DoubleSetting("Throw Delay (tick)", "Ticks to wait after reeling in", 10.0, 1.0, 30.0, 1.0);
     private final BooleanSetting enableRotate = new BooleanSetting("Rotate", "Allow rotate when finish fishing", true);
     private final BooleanSetting pauseOnFailsafe = new BooleanSetting("PauseOnFailsafe", "React to Failsafe triggers (reel in, disable, play reaction)", true);
+    private final EnumSetting<HookDetectMode> hookDetectMode = new EnumSetting<>("Hook Detect Mode", "How to detect fish hooked", HookDetectMode.SPLASH, HookDetectMode.values());
+    private final DoubleSetting entityNearDist = new DoubleSetting("Entity Near Dist", "Distance threshold for ENTITY_NEAR mode", 1.5, 0.5, 5.0, 0.1);
     private final SettingGroup general = register("General",
-            enableMove, enableSneak, alwaysSneak, enableAutoRethrow, moveMethod, throwDelay, enableRotate, pauseOnFailsafe);
+            enableMove, enableSneak, alwaysSneak, enableAutoRethrow, moveMethod, throwDelay, enableRotate, pauseOnFailsafe, hookDetectMode, entityNearDist);
 
     private boolean fishHooked = false;
     private int tickAfterHook = 0;
@@ -91,15 +97,44 @@ public class AutoFishModule extends Module {
         float randomYaw = random.nextFloat() * 4.5f - 2.25f;
         float randomPitch = random.nextFloat() * 4.5f - 2.25f;
 
-        // Detect a "!!! splash" entity event as a bite (shimmer checked entity name containing "!!!")
+        // Detect fish hooked based on selected mode
         if (System.currentTimeMillis() - lastFishUP >= 500L) {
-            for (Entity entity : mc.world.getEntities()) {
-                if (entity == null || entity.isRemoved()) continue;
-                if (!entity.getName().getString().contains("!!!")) continue;
-                fishHooked = true;
-                tickAfterHook = 0;
-                lastFishUP = System.currentTimeMillis();
-                break;
+            if (hookDetectMode.getValue() == HookDetectMode.SPLASH) {
+                // Mode 1: Reel in when entity named "!!!" appears
+                for (Entity entity : mc.world.getEntities()) {
+                    if (entity == null || entity.isRemoved()) continue;
+                    if (!entity.getName().getString().contains("!!!")) continue;
+                    fishHooked = true;
+                    tickAfterHook = 0;
+                    lastFishUP = System.currentTimeMillis();
+                    break;
+                }
+            } else {
+                // Mode 2: Reel in when entity with "?" in name is near the player's bobber
+                FishingBobberEntity playerBobber = null;
+                for (Entity entity : mc.world.getEntities()) {
+                    if (!(entity instanceof FishingBobberEntity)) continue;
+                    FishingBobberEntity hook = (FishingBobberEntity) entity;
+                    if (hook.getPlayerOwner() == null) continue;
+                    if (!hook.getPlayerOwner().getUuid().equals(mc.player.getUuid())) continue;
+                    playerBobber = hook;
+                    break;
+                }
+                if (playerBobber != null) {
+                    double distThreshold = entityNearDist.getValue();
+                    for (Entity entity : mc.world.getEntities()) {
+                        if (entity == null || entity.isRemoved()) continue;
+                        if (entity == playerBobber) continue;
+                        if (entity instanceof FishingBobberEntity) continue;
+                        if (!entity.getName().getString().contains("?")) continue;
+                        if (entity.squaredDistanceTo(playerBobber) <= distThreshold * distThreshold) {
+                            fishHooked = true;
+                            tickAfterHook = 0;
+                            lastFishUP = System.currentTimeMillis();
+                            break;
+                        }
+                    }
+                }
             }
         }
 

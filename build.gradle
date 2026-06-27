@@ -34,6 +34,10 @@ dependencies {
 
 	// Fabric API
 	modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+
+	// Remote control WebSocket server (bundled via jar-in-jar)
+	implementation "org.java-websocket:Java-WebSocket:1.5.6"
+	include "org.java-websocket:Java-WebSocket:1.5.6"
 }
 
 processResources {

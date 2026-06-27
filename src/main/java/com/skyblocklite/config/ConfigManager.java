@@ -9,6 +9,7 @@ import com.skyblocklite.hud.Anchor;
 import com.skyblocklite.hud.HudElement;
 import com.skyblocklite.module.Module;
 import com.skyblocklite.module.settings.*;
+import com.skyblocklite.remote.RemoteConfig;
 import com.skyblocklite.route.RouteSettings;
 import com.skyblocklite.route.RouteSettingsHolder;
 import net.fabricmc.loader.api.FabricLoader;
@@ -27,9 +28,15 @@ public class ConfigManager {
     private boolean hasLoaded = false;
     private boolean dirty = false;
 
+    private final RemoteConfig remoteConfig = new RemoteConfig();
+
+    public RemoteConfig getRemoteConfig() {
+        return remoteConfig;
+    }
+
     public ConfigManager() {
         instance = this;
-        configDir = FabricLoader.getInstance().getConfigDir().resolve(SkyblockLite.MOD_ID);
+        configDir = FabricLoader.getInstance().getGameDir().resolve("skyblocklite");
         configFile = configDir.resolve("config.json").toFile();
     }
 
@@ -39,6 +46,14 @@ public class ConfigManager {
 
     public void init() {
         configDir.toFile().mkdirs();
+        SkyblockLite.LOGGER.info("[Config] Using config directory: {}", configDir.toAbsolutePath());
+        SkyblockLite.LOGGER.info("[Config] Config file location: {}", configFile.getAbsolutePath());
+        // Don't load config here - wait for MinecraftClient to be fully initialized
+    }
+
+    public void delayedLoad() {
+        if (hasLoaded) return; // Already loaded
+        SkyblockLite.LOGGER.info("[Config] Loading config after MinecraftClient initialization");
         loadConfig();
         hasLoaded = true;
     }
@@ -90,8 +105,12 @@ public class ConfigManager {
             // Route settings
             data.routeSettings = RouteSettingsHolder.getSettings().copy();
 
+            // Remote control settings
+            data.remote = remoteConfig.copy();
+
             try (Writer w = new FileWriter(configFile)) {
                 gson.toJson(data, w);
+                SkyblockLite.LOGGER.info("[Config] Saved config successfully. Remote enabled: {}", remoteConfig.enabled);
             }
         } catch (Throwable e) {
             SkyblockLite.LOGGER.error("Failed to save config", e);
@@ -100,12 +119,18 @@ public class ConfigManager {
 
     public void loadConfig() {
         if (!configFile.exists()) {
+            SkyblockLite.LOGGER.info("[Config] Config file not found, creating default config");
             saveConfig();
             return;
         }
         try (Reader r = new FileReader(configFile)) {
             ConfigData data = gson.fromJson(r, ConfigData.class);
-            if (data == null) return;
+            if (data == null) {
+                SkyblockLite.LOGGER.warn("[Config] Config file is empty or invalid");
+                return;
+            }
+
+            SkyblockLite.LOGGER.info("[Config] Loading config from file: {}", configFile.getAbsolutePath());
 
             if (data.modules != null) {
                 applyModuleData(data.modules);
@@ -140,6 +165,10 @@ public class ConfigManager {
             if (data.routeSettings != null) {
                 RouteSettingsHolder.getSettings().applyFrom(data.routeSettings);
             }
+
+            if (data.remote != null) {
+                remoteConfig.applyFrom(data.remote);
+            }
         } catch (Throwable e) {
             SkyblockLite.LOGGER.error("Failed to load config", e);
         }
@@ -166,14 +195,17 @@ public class ConfigManager {
         for (Map.Entry<String, ModuleData> entry : moduleMap.entrySet()) {
             SkyblockLiteClient.getInstance().getModuleManager().getModule(entry.getKey()).ifPresent(m -> {
                 ModuleData md = entry.getValue();
-                m.setEnabled(md.enabled);
-                m.setKeyCode(md.keyBind);
+                // Apply settings first, before enabling the module
+                // This ensures onEnable() sees the correct configuration values
                 if (md.settings != null) {
                     for (Setting<?> s : m.getAllSettings()) {
                         Object val = md.settings.get(s.getName());
                         if (val != null) applySettingValue(s, val);
                     }
                 }
+                m.setKeyCode(md.keyBind);
+                // Enable/disable the module last, after all settings are applied
+                m.setEnabled(md.enabled);
             });
         }
     }
@@ -221,6 +253,7 @@ public class ConfigManager {
         Map<String, HudData> hudElements;
         ClickGuiData clickGui;
         RouteSettings routeSettings;
+        RemoteConfig remote;
     }
 
     public static class ModuleData {
