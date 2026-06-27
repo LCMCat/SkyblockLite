@@ -10,7 +10,8 @@
     "ClientPlayNetworkHandlerMixin",
     "PlayerPositionLookMixin",
     "FullBrightMixin",
-    "MinecraftClientDisconnectMixin"
+    "MinecraftClientDisconnectMixin",
+    "HandledScreenMixin"
   ],
   "injectors": {
     "defaultRequire": 1

@@ -93,11 +93,16 @@ public final class RouteStore {
         static RouteData from(Route route) {
             RouteData d = new RouteData();
             d.mode = route.getMode().name();
-            d.nodes = new double[route.size()][2];
+            // AOTV nodes store [x, y, z] (block coords); NORMAL keeps [x, z] for backward compat.
+            boolean writeY = route.getMode() == RouteMode.AOTV;
+            d.nodes = new double[route.size()][];
             for (int i = 0; i < route.size(); i++) {
                 RouteNode n = route.get(i);
-                d.nodes[i][0] = n.x;
-                d.nodes[i][1] = n.z;
+                if (writeY) {
+                    d.nodes[i] = new double[] { n.x, n.y, n.z };
+                } else {
+                    d.nodes[i] = new double[] { n.x, n.z };
+                }
             }
             return d;
         }
@@ -110,7 +115,10 @@ public final class RouteStore {
             Route r = new Route(name, m);
             if (nodes != null) {
                 for (double[] p : nodes) {
-                    if (p != null && p.length >= 2) {
+                    if (p == null) continue;
+                    if (p.length >= 3) {
+                        r.add(new RouteNode(p[0], p[1], p[2]));
+                    } else if (p.length == 2) {
                         r.add(new RouteNode(p[0], p[1]));
                     }
                 }

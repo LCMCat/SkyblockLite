@@ -126,7 +126,8 @@ public class RouteCmd extends Command {
                     + RouteSettingsHolder.getSettings().describe() + ")");
         } else {
             ChatUtils.sendError("Unknown setting or bad value: " + key + " " + value
-                    + "\n\u00a77keys: sprint, render, loop, tolerance, pitch");
+                    + "\n\u00a77keys: sprint, render, loop, tolerance, pitch, "
+                    + "aotvTolerance, aotvArrivalTimeout, aotvRetries");
         }
     }
 
@@ -171,8 +172,7 @@ public class RouteCmd extends Command {
             Integer n = parseInt(args[2]);
             if (n == null) { syntaxError(); return; }
             ensureRecording(name);
-            RouteRecorder.getInstance().insertNode(n,
-                    RouteRecorder.currentPlayerX(), RouteRecorder.currentPlayerZ());
+            RouteRecorder.getInstance().markInsert(n);
             return;
         }
 
@@ -191,13 +191,13 @@ public class RouteCmd extends Command {
             return;
         }
 
-        // "<name> <n>" -> set node n to current position
+        // "<name> <n>" -> set node n to current position (player xz for NORMAL,
+        // raycast block for AOTV)
         if (args.length >= 2) {
             Integer n = parseInt(args[1]);
             if (n == null) { syntaxError(); return; }
             ensureRecording(name);
-            RouteRecorder.getInstance().setNode(n,
-                    RouteRecorder.currentPlayerX(), RouteRecorder.currentPlayerZ());
+            RouteRecorder.getInstance().markNode(n);
             return;
         }
 

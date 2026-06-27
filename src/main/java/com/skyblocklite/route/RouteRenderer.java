@@ -1,6 +1,5 @@
 package com.skyblocklite.route;
 
-import com.mojang.blaze3d.systems.RenderSystem;
 import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderContext;
 import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderEvents;
 import net.minecraft.client.MinecraftClient;
@@ -56,26 +55,31 @@ public final class RouteRenderer {
 
         matrices.push();
 
-        // Render at player eye height so the line sits near the player's path.
-        double baseY = mc.player.getY() + 0.5;
+        // NORMAL: render at player eye height so the line sits near the player's path.
+        // AOTV: each node has its own Y (block center = y + 0.5), lines follow the actual Y.
+        boolean isAotv = route.getMode() == RouteMode.AOTV;
+        double playerY = mc.player.getY() + 0.5;
 
         int currentIdx = rp.getCurrentIndex() - 1; // 0-based
         if (currentIdx < 0) currentIdx = 0;
 
         // Draw the player -> first target segment, then node-to-node segments.
         double prevX = mc.player.getX();
+        double prevY = playerY;
         double prevZ = mc.player.getZ();
         for (int i = 0; i < route.size(); i++) {
             RouteNode n = route.get(i);
+            double nodeY = isAotv ? (n.y + 0.5) : playerY;
             int color = (i == currentIdx) ? TARGET_COLOR : LINE_COLOR;
             drawLine(lines, matrices,
-                    prevX - cx, baseY - cy, prevZ - cz,
-                    n.x - cx, baseY - cy, n.z - cz,
+                    prevX - cx, prevY - cy, prevZ - cz,
+                    n.x - cx, nodeY - cy, n.z - cz,
                     color);
             // node marker (small cross)
-            drawNodeMarker(lines, matrices, n.x - cx, baseY - cy, n.z - cz,
+            drawNodeMarker(lines, matrices, n.x - cx, nodeY - cy, n.z - cz,
                     (i == currentIdx) ? TARGET_COLOR : NODE_COLOR);
             prevX = n.x;
+            prevY = nodeY;
             prevZ = n.z;
         }
 

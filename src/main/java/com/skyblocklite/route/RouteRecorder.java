@@ -2,6 +2,12 @@ package com.skyblocklite.route;
 
 import com.skyblocklite.util.ChatUtils;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.hit.HitResult;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.RaycastContext;
 
 /**
  * Singleton that holds the route currently being recorded/edited in memory.
@@ -9,6 +15,10 @@ import net.minecraft.client.MinecraftClient;
  * (RouteStore.save) or stops (discards).
  *
  * Only one route can be open for editing at a time.
+ *
+ * NORMAL nodes store the player's (x, z). AOTV nodes store the (x, y, z) of
+ * the block the player is aiming at (via raycast), since AOTV teleports to
+ * the targeted block.
  */
 public final class RouteRecorder {
 
@@ -65,6 +75,46 @@ public final class RouteRecorder {
         }
         editing = null;
         dirty = false;
+    }
+
+    /**
+     * Capture a point based on the editing route's mode and set/append node n.
+     * Returns true on success, false if capture failed (e.g. AOTV not aiming at a block).
+     */
+    public boolean markNode(int n) {
+        ensureOpen();
+        if (n < 1 || n > editing.size() + 1) {
+            ChatUtils.sendError("Index out of range: " + n + " (current size = "
+                    + editing.size() + ", allowed 1.." + (editing.size() + 1) + ").");
+            return false;
+        }
+        RouteNode node = capturePoint();
+        if (node == null) return false;
+        if (n == editing.size() + 1) {
+            editing.add(node);
+        } else {
+            editing.set(n - 1, node);
+        }
+        dirty = true;
+        ChatUtils.send("\u00a7aNode " + n + " set to \u00a7f" + describe(node)
+                + "\u00a7a (total " + editing.size() + ").");
+        return true;
+    }
+
+    /** Capture a point based on mode and insert at index n. */
+    public boolean markInsert(int n) {
+        ensureOpen();
+        if (n < 1 || n > editing.size() + 1) {
+            ChatUtils.sendError("Insert index out of range: " + n);
+            return false;
+        }
+        RouteNode node = capturePoint();
+        if (node == null) return false;
+        editing.insert(n - 1, node);
+        dirty = true;
+        ChatUtils.send("\u00a7aInserted node " + n + " at \u00a7f" + describe(node)
+                + "\u00a7a (total " + editing.size() + ").");
+        return true;
     }
 
     public void setNode(int n, double x, double z) {
@@ -144,12 +194,8 @@ public final class RouteRecorder {
                 + " nodes=" + editing.size()
                 + (dirty ? " \u00a7c(unsaved)" : " \u00a77(saved)"));
         if (editing.size() > 0) {
-            RouteNode first = editing.get(0);
-            RouteNode last = editing.get(editing.size() - 1);
-            ChatUtils.send("\u00a77  first=(" + String.format("%.2f", first.x) + ", "
-                    + String.format("%.2f", first.z) + ")"
-                    + "  last=(" + String.format("%.2f", last.x) + ", "
-                    + String.format("%.2f", last.z) + ")");
+            ChatUtils.send("\u00a77  first=" + describe(editing.get(0))
+                    + "  last=" + describe(editing.get(editing.size() - 1)));
         }
     }
 
@@ -157,6 +203,59 @@ public final class RouteRecorder {
         if (editing == null) {
             throw new IllegalStateException("No route is being recorded. Start one with .route <name>.");
         }
+    }
+
+    // ────────────── point capture ──────────────
+
+    /**
+     * Capture a RouteNode from the current player state, according to the editing
+     * route's mode. NORMAL: player xz. AOTV: the block the player is aiming at
+     * (xyz), or null if not aiming at any block within reach.
+     */
+    private RouteNode capturePoint() {
+        if (editing.getMode() == RouteMode.AOTV) {
+            BlockPos pos = raycastBlockPos();
+            if (pos == null) {
+                ChatUtils.sendError("AOTV: not aiming at a block. Aim at the target block and retry.");
+                return null;
+            }
+            return new RouteNode(pos.getX(), pos.getY(), pos.getZ());
+        }
+        return new RouteNode(currentPlayerX(), currentPlayerZ());
+    }
+
+    private static String describe(RouteNode n) {
+        if (Double.isNaN(n.y) || n.y == 0.0) {
+            return "(" + String.format("%.2f", n.x) + ", " + String.format("%.2f", n.z) + ")";
+        }
+        return "(" + String.format("%.2f", n.x) + ", " + String.format("%.2f", n.y)
+                + ", " + String.format("%.2f", n.z) + ")";
+    }
+
+    /**
+     * Raycast from the player's eye along their look vector, returning the block
+     * hit (as a BlockPos) or null if nothing is hit within interaction range.
+     */
+    public static BlockPos raycastBlockPos() {
+        MinecraftClient mc = MinecraftClient.getInstance();
+        if (mc.player == null || mc.world == null) return null;
+        PlayerEntity p = mc.player;
+        double reach;
+        try {
+            reach = p.getBlockInteractionRange();
+        } catch (Throwable t) {
+            reach = 5.0;
+        }
+        Vec3d eye = p.getEyePos();
+        Vec3d look = p.getRotationVec(1.0f);
+        Vec3d end = eye.add(look.multiply(reach));
+        BlockHitResult hit = mc.world.raycast(new RaycastContext(
+                eye, end,
+                RaycastContext.ShapeType.OUTLINE,
+                RaycastContext.FluidHandling.NONE,
+                p));
+        if (hit == null || hit.getType() != HitResult.Type.BLOCK) return null;
+        return hit.getBlockPos();
     }
 
     private static double playerX() {

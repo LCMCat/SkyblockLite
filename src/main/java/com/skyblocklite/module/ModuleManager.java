@@ -10,6 +10,7 @@ import com.skyblocklite.module.implement.macro.BeachBallBotModule;
 import com.skyblocklite.module.implement.macro.HarpBotModule;
 import com.skyblocklite.module.implement.render.FullBrightModule;
 import com.skyblocklite.module.implement.render.NameProtectModule;
+import com.skyblocklite.module.implement.render.SuperpairsSolverModule;
 import com.skyblocklite.module.implement.world.TimeChangerModule;
 import net.minecraft.client.MinecraftClient;
 
@@ -38,6 +39,7 @@ public class ModuleManager {
         register(new BeachBallBotModule());
         register(new FailsafeModule());
         register(new TimeChangerModule());
+        register(new SuperpairsSolverModule());
         // Add more default modules here
     }
 
